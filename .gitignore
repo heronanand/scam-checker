@@ -1,0 +1,21 @@
+# .gitignore: keep secrets, local data, eval outputs and Python build/test clutter out of git.
+
+# secrets
+.env
+
+# virtual environments
+.venv/
+venv/
+
+# local database and data
+data/
+*.db
+
+# eval outputs (keep the folder itself)
+eval/results/*
+!eval/results/.gitkeep
+
+# Python / pytest caches
+__pycache__/
+*.py[cod]
+.pytest_cache/

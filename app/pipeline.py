@@ -1,0 +1,101 @@
+# pipeline.py: the full check for one message (extract -> patterns -> link checks -> LLM verdict -> storage),
+# shared by the Telegram bot and the evaluation script so both measure exactly the same thing.
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from dataclasses import dataclass
+
+from .extractor import detect_language, extract_all, mask_text
+from .link_checker import SHORTENERS, LinkChecker, check_lookalike, registered_domain
+from .llm import LLMError, LLMProvider, Usage
+from .models import Evidence, LinkResult, Verdict
+from .patterns import score_patterns
+from .storage import Storage
+from .verdict import get_verdict
+
+log = logging.getLogger(__name__)
+
+MAX_TEXT_CHARS = 4000
+
+
+@dataclass
+class CheckResult:
+    verdict: Verdict
+    evidence: Evidence
+    total_ms: float
+    llm_ms: float
+    usage: Usage  # tokens used by this check (exact when checks run one at a time, as in the eval)
+
+
+class Pipeline:
+    def __init__(self, provider: LLMProvider | None, links: LinkChecker | None, storage: Storage | None = None) -> None:
+        self.provider = provider
+        self.links = links  # None = skip link checks (all marked "skipped")
+        self.storage = storage
+
+    async def read_image(self, image: bytes, media_type: str) -> str | None:
+        """Text in a screenshot, "" if none, None if it can't be read (no provider or provider error)."""
+        if self.provider is None:
+            return None
+        try:
+            return await self.provider.read_image(image, media_type)
+        except LLMError as e:
+            log.warning("read_image failed: %s", e)
+            return None
+
+    async def check_text(self, text: str, input_type: str = "text") -> CheckResult:
+        started = time.perf_counter()
+        usage_before = self.provider.usage.snapshot() if self.provider else Usage()
+        text = text[:MAX_TEXT_CHARS]
+        ex = extract_all(text)
+        hits, score = score_patterns(text, ex.urls, ex.urgency_words)
+        link_results = await self._check_links(ex.urls)
+        evidence = Evidence(
+            input_type=input_type, language=detect_language(text), text=text,
+            urls=ex.urls, phones=ex.phones, upi_ids=ex.upi_ids, amounts=ex.amounts, urgency_words=ex.urgency_words,
+            link_results=link_results, pattern_hits=hits, pattern_score=score,
+        )
+        llm_started = time.perf_counter()
+        verdict = await get_verdict(self.provider, evidence)
+        llm_ms = (time.perf_counter() - llm_started) * 1000
+        log.info("check type=%s verdict=%s conf=%s source=%s text=%r", input_type, verdict.verdict,
+                 verdict.confidence, verdict.source, mask_text(text)[:120])
+        if self.storage:
+            try:
+                await asyncio.to_thread(self.storage.save_check, evidence, verdict)
+            except Exception:
+                log.exception("could not save check")
+        usage = Usage()
+        if self.provider:
+            now = self.provider.usage
+            usage = Usage(now.input_tokens - usage_before.input_tokens,
+                          now.output_tokens - usage_before.output_tokens, now.calls - usage_before.calls)
+        return CheckResult(verdict, evidence, (time.perf_counter() - started) * 1000, llm_ms, usage)
+
+    async def _check_links(self, urls: list[str]) -> list[LinkResult]:
+        if not urls:
+            return []
+        if self.links is None:
+            # no network: still run the purely local look-alike check
+            results = []
+            for u in urls:
+                official, brand = check_lookalike(u)
+                results.append(LinkResult(url=u, domain=registered_domain(u)[0], is_official=official,
+                                          lookalike_of=brand, expansion_status="skipped", whois_status="skipped",
+                                          is_shortener=registered_domain(u)[0] in SHORTENERS))
+            return results
+        try:
+            return await self.links.check_all(urls)
+        except Exception:
+            log.exception("link checks failed")
+            return [LinkResult(url=u) for u in urls]
+
+    async def aclose(self) -> None:
+        if self.links:
+            await self.links.aclose()
+        if self.provider:
+            await self.provider.aclose()
+        if self.storage:
+            self.storage.close()

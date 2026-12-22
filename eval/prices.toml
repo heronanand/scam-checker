@@ -1,0 +1,21 @@
+# prices.toml: token prices used by eval/run_eval.py to estimate cost per 1,000 checks.
+# Units: US dollars per 1 million tokens. Keys are [provider] tables with one entry per model ID
+# (quote IDs that contain dots). "*" matches any model of that provider. A model with no entry gets cost "n/a".
+# Prices change: check each provider's pricing page and edit these before comparing.
+
+[claude]
+"claude-sonnet-5-5" = { input = 2.00, output = 10.00 }
+"claude-opus-5-5"   = { input = 4.00, output = 20.00 }
+"claude-haiku-5-5"  = { input = 0.10, output = 0.50 }
+
+[openai]
+# Add the model you set in LLM_MODEL, for example:
+# "your-openai-model-id" = { input = 0.00, output = 0.00 }
+
+[gemini]
+# Add the model you set in LLM_MODEL, for example:
+# "your-gemini-model-id" = { input = 0.00, output = 0.00 }
+
+[ollama]
+# Local models: no per-token charge (your own hardware and electricity aren't counted).
+"*" = { input = 0.0, output = 0.0 }
