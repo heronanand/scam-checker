@@ -1,6 +1,7 @@
 # bot.py: Telegram bot entry point. Handles /start (with privacy note), /help, /forget, /stats (admin only),
 # text messages and screenshots, and 👍/👎 feedback buttons under each verdict. Checks run through
-# app/pipeline.py with the LLM chosen by LLM_PROVIDER. Replies in the user's language (en / hi / te).
+# app/pipeline.py with the LLM chosen by LLM_PROVIDER; received OTPs get a warning instead of a check.
+# Deletes stored checks older than RETENTION_DAYS once a day. Replies in the user's language (en / hi / te).
 # Run with:  python -m app.bot
 from __future__ import annotations
 
@@ -27,6 +28,8 @@ from .storage import Storage
 
 log = logging.getLogger("scam_checker")
 
+DEFAULT_RETENTION_DAYS = 30
+RETENTION_INTERVAL_S = 24 * 3600
 EMOJI = {"SAFE": "✅", "SUSPICIOUS": "⚠️", "SCAM": "🚨"}
 LABELS = ("SCAM", "SUSPICIOUS", "SAFE")
 FEEDBACK_RE = re.compile(r"^fb:(\d+):(up|down|l:(SCAM|SUSPICIOUS|SAFE))$")
@@ -39,12 +42,17 @@ UI = {
                   "Forward or paste an SMS / WhatsApp message or a link, or send a screenshot. "
                   "I'll tell you if it looks SAFE, SUSPICIOUS or a SCAM."),
         "privacy": ("🔒 Privacy\n"
-                    "• I store only the message text, with phone numbers and UPI IDs masked, and my verdict. "
-                    "Never your screenshots, name or phone number.\n"
-                    "• To check a message I send it to an AI service and links to safety-check services.\n"
-                    "• If you mark a verdict wrong, that masked message may be used to improve the checker.\n"
-                    "• I'm a helper, not a guarantee. If in doubt, don't pay or share anything, and call 1930.\n"
-                    "• Send /forget at any time to delete everything you've sent me."),
+                    "• Send me only messages you're unsure about. Never send OTPs, PINs, passwords or card numbers.\n"
+                    "• Before checking, I hide OTPs, card and account numbers, Aadhaar, PAN, CVVs and passwords. "
+                    "The rest goes to an AI service, and links to safety-check services.\n"
+                    "• I store only that text (phone numbers and UPI IDs masked too) and my verdict. "
+                    "Never screenshots, your name or your phone number.\n"
+                    "• Stored checks are deleted automatically after {days} days. Send /forget to delete yours now.\n"
+                    "• If you mark a verdict wrong, that masked message may be kept to improve the checker.\n"
+                    "• I'm a helper, not a guarantee. If in doubt, don't pay or share anything, and call 1930."),
+        "otp_warning": ("🔐 Never share OTPs or PINs with anyone, including me. "
+                        "If someone asked you for this code, it is a scam.\n\n"
+                        "I haven't checked or saved this message. If in doubt, call 1930."),
         "help": ("How to use:\n"
                  "• Paste or forward the message text\n"
                  "• Or send a screenshot of it\n"
@@ -71,12 +79,17 @@ UI = {
         "start": ("नमस्ते! मैं जांचने में मदद करता हूं कि कोई संदेश धोखाधड़ी है या नहीं।\n\n"
                   "SMS / WhatsApp संदेश या लिंक भेजें, या स्क्रीनशॉट भेजें। मैं बताऊंगा कि यह SAFE, SUSPICIOUS या SCAM है।"),
         "privacy": ("🔒 निजता\n"
-                    "• मैं सिर्फ संदेश का टेक्स्ट (फोन नंबर और UPI ID छिपाकर) और अपना नतीजा रखता हूं। "
-                    "आपके स्क्रीनशॉट, नाम या फोन नंबर कभी नहीं।\n"
-                    "• जांच के लिए संदेश एक AI सेवा को और लिंक सुरक्षा-जांच सेवाओं को भेजे जाते हैं।\n"
-                    "• अगर आप नतीजे को गलत बताते हैं, तो वह छिपाया हुआ संदेश जांच को बेहतर बनाने में इस्तेमाल हो सकता है।\n"
-                    "• मैं एक मददगार हूं, गारंटी नहीं। शक हो तो पैसे न भेजें, कुछ शेयर न करें और 1930 पर कॉल करें।\n"
-                    "• अपना सारा डेटा मिटाने के लिए कभी भी /forget भेजें।"),
+                    "• मुझे सिर्फ वही संदेश भेजें जिन पर आपको शक है। OTP, PIN, पासवर्ड या कार्ड नंबर कभी न भेजें।\n"
+                    "• जांच से पहले मैं OTP, कार्ड और खाता नंबर, आधार, PAN, CVV और पासवर्ड छिपा देता हूं। "
+                    "बाकी संदेश एक AI सेवा को और लिंक सुरक्षा-जांच सेवाओं को भेजे जाते हैं।\n"
+                    "• मैं सिर्फ वही टेक्स्ट (फोन नंबर और UPI ID भी छिपाकर) और अपना नतीजा रखता हूं। "
+                    "स्क्रीनशॉट, आपका नाम या फोन नंबर कभी नहीं।\n"
+                    "• सहेजी गई जांच {days} दिन बाद अपने-आप मिट जाती है। अभी मिटाने के लिए /forget भेजें।\n"
+                    "• अगर आप नतीजे को गलत बताते हैं, तो वह छिपाया हुआ संदेश जांच को बेहतर बनाने के लिए रखा जा सकता है।\n"
+                    "• मैं एक मददगार हूं, गारंटी नहीं। शक हो तो पैसे न भेजें, कुछ शेयर न करें और 1930 पर कॉल करें।"),
+        "otp_warning": ("🔐 OTP या PIN कभी किसी के साथ साझा न करें, मेरे साथ भी नहीं। "
+                        "अगर किसी ने आपसे यह कोड मांगा है, तो यह धोखाधड़ी है।\n\n"
+                        "मैंने यह संदेश न जांचा है, न सहेजा है। शक हो तो 1930 पर कॉल करें।"),
         "help": ("कैसे इस्तेमाल करें:\n• संदेश का टेक्स्ट भेजें या फॉरवर्ड करें\n• या उसका स्क्रीनशॉट भेजें\n• या सिर्फ लिंक भेजें\n\n"
                  "नतीजे के नीचे 👍 या 👎 दबाकर बताएं कि मैं सही था या नहीं। /forget आपका डेटा मिटा देता है।\n"
                  "पैसे गए हों तो तुरंत 1930 पर कॉल करें या cybercrime.gov.in पर शिकायत करें।"),
@@ -99,12 +112,17 @@ UI = {
         "start": ("నమస్తే! ఒక సందేశం మోసమా కాదా అని తనిఖీ చేయడంలో నేను సహాయం చేస్తాను.\n\n"
                   "SMS / WhatsApp సందేశం లేదా లింక్ పంపండి, లేదా స్క్రీన్‌షాట్ పంపండి. అది SAFE, SUSPICIOUS లేదా SCAM అని చెబుతాను."),
         "privacy": ("🔒 గోప్యత\n"
-                    "• నేను సందేశం టెక్స్ట్ (ఫోన్ నంబర్లు, UPI IDలు దాచి) మరియు నా ఫలితం మాత్రమే దాచుకుంటాను. "
-                    "మీ స్క్రీన్‌షాట్‌లు, పేరు లేదా ఫోన్ నంబర్ ఎప్పుడూ కాదు.\n"
-                    "• తనిఖీ కోసం సందేశాన్ని ఒక AI సేవకు, లింక్‌లను భద్రతా తనిఖీ సేవలకు పంపుతాను.\n"
-                    "• మీరు ఫలితం తప్పు అని చెబితే, దాచిన ఆ సందేశం తనిఖీని మెరుగుపరచడానికి ఉపయోగించబడవచ్చు.\n"
-                    "• నేను సహాయకుడిని మాత్రమే, హామీ కాదు. సందేహం ఉంటే డబ్బు పంపకండి, ఏదీ పంచుకోకండి, 1930కి కాల్ చేయండి.\n"
-                    "• మీ డేటా మొత్తం తొలగించడానికి ఎప్పుడైనా /forget పంపండి."),
+                    "• మీకు సందేహం ఉన్న సందేశాలను మాత్రమే పంపండి. OTPలు, PINలు, పాస్‌వర్డ్‌లు లేదా కార్డ్ నంబర్లు ఎప్పుడూ పంపకండి.\n"
+                    "• తనిఖీకి ముందు OTPలు, కార్డ్ మరియు ఖాతా నంబర్లు, ఆధార్, PAN, CVV, పాస్‌వర్డ్‌లను దాచేస్తాను. "
+                    "మిగతా సందేశం ఒక AI సేవకు, లింక్‌లు భద్రతా తనిఖీ సేవలకు వెళ్తాయి.\n"
+                    "• ఆ టెక్స్ట్ (ఫోన్ నంబర్లు, UPI IDలు కూడా దాచి) మరియు నా ఫలితం మాత్రమే దాచుకుంటాను. "
+                    "స్క్రీన్‌షాట్‌లు, మీ పేరు లేదా ఫోన్ నంబర్ ఎప్పుడూ కాదు.\n"
+                    "• సేవ్ చేసిన తనిఖీలు {days} రోజుల తర్వాత ఆటోమేటిక్‌గా తొలగించబడతాయి. ఇప్పుడే తొలగించడానికి /forget పంపండి.\n"
+                    "• మీరు ఫలితం తప్పు అని చెబితే, దాచిన ఆ సందేశం తనిఖీని మెరుగుపరచడానికి ఉంచబడవచ్చు.\n"
+                    "• నేను సహాయకుడిని మాత్రమే, హామీ కాదు. సందేహం ఉంటే డబ్బు పంపకండి, ఏదీ పంచుకోకండి, 1930కి కాల్ చేయండి."),
+        "otp_warning": ("🔐 OTPలు లేదా PINలను ఎవరితోనూ పంచుకోకండి, నాతో కూడా కాదు. "
+                        "ఎవరైనా మిమ్మల్ని ఈ కోడ్ అడిగితే, అది మోసం.\n\n"
+                        "నేను ఈ సందేశాన్ని తనిఖీ చేయలేదు, సేవ్ చేయలేదు. సందేహం ఉంటే 1930కి కాల్ చేయండి."),
         "help": ("ఎలా వాడాలి:\n• సందేశం టెక్స్ట్ పంపండి లేదా ఫార్వర్డ్ చేయండి\n• లేదా దాని స్క్రీన్‌షాట్ పంపండి\n• లేదా లింక్ మాత్రమే పంపండి\n\n"
                  "ఫలితం కింద 👍 లేదా 👎 నొక్కి నేను సరిగ్గా చెప్పానో లేదో చెప్పండి. /forget మీ డేటాను తొలగిస్తుంది.\n"
                  "డబ్బు పోయి ఉంటే వెంటనే 1930కి కాల్ చేయండి లేదా cybercrime.gov.in లో ఫిర్యాదు చేయండి."),
@@ -214,7 +232,8 @@ def _limiter(context: ContextTypes.DEFAULT_TYPE) -> RateLimiter:
 
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     t = UI[ui_language(update)]
-    await update.effective_message.reply_text(f"{t['start']}\n\n{t['privacy']}")
+    days = context.application.bot_data.get("retention_days", DEFAULT_RETENTION_DAYS)
+    await update.effective_message.reply_text(f"{t['start']}\n\n{t['privacy'].format(days=days)}")
 
 
 async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -233,7 +252,9 @@ async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await update.effective_message.reply_text(UI[ui_language(update)]["admin_only"])
         return
     stats = await asyncio.to_thread(_storage(context).stats, context.application.bot_data.get("prices", {}))
-    await update.effective_message.reply_text(format_stats(stats))
+    days = context.application.bot_data.get("retention_days", DEFAULT_RETENTION_DAYS)
+    await update.effective_message.reply_text(
+        format_stats(stats) + f"\n(Checks are kept {days} days, so totals cover the last {days} days.)")
 
 
 async def _allowed(update: Update, context: ContextTypes.DEFAULT_TYPE, lang: str) -> bool:
@@ -244,7 +265,10 @@ async def _allowed(update: Update, context: ContextTypes.DEFAULT_TYPE, lang: str
     return False
 
 
-async def _reply_with_verdict(msg, result) -> None:
+async def _reply_with_verdict(msg, result, lang: str) -> None:
+    if result.verdict.source == "otp_guard":  # a received OTP: warning only, nothing was analysed or stored
+        await msg.reply_text(UI[lang]["otp_warning"])
+        return
     markup = verdict_keyboard(result.check_id) if result.check_id is not None else None
     await msg.reply_text(format_reply(result.verdict), disable_web_page_preview=True, reply_markup=markup)
 
@@ -257,7 +281,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     await msg.chat.send_action(ChatAction.TYPING)
     result = await _pipeline(context).check_text(text, "text", user_hash=_hash(context, update))
-    await _reply_with_verdict(msg, result)
+    await _reply_with_verdict(msg, result, lang)
 
 
 async def on_image(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -297,7 +321,7 @@ async def on_image(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await msg.reply_text(UI[lang]["no_text"])
         return
     result = await pipeline.check_text(full, "photo", user_hash=_hash(context, update))
-    await _reply_with_verdict(msg, result)
+    await _reply_with_verdict(msg, result, ui_language(update, full))
 
 
 async def on_feedback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -333,6 +357,24 @@ async def on_feedback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await query.edit_message_text(t["label_saved"].format(label=f"{EMOJI[label]} {label}"))
 
 
+async def purge_old_checks(storage: Storage, days: int) -> int:
+    """Delete checks older than the retention period; never raises."""
+    try:
+        deleted = await asyncio.to_thread(storage.delete_older_than, days)
+    except Exception:
+        log.exception("retention cleanup failed")
+        return 0
+    log.info("retention: deleted %d check(s) older than %d days", deleted, days)
+    return deleted
+
+
+async def retention_loop(storage: Storage, days: int, interval_s: float = RETENTION_INTERVAL_S) -> None:
+    """Run the cleanup at startup and then once a day for as long as the bot runs."""
+    while True:
+        await purge_old_checks(storage, days)
+        await asyncio.sleep(interval_s)
+
+
 async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
     log.error("unhandled error: %s", type(context.error).__name__, exc_info=context.error)
 
@@ -346,6 +388,9 @@ def build_application(settings: Settings) -> Application:
         app.bot_data["hasher"] = UserHasher(secret)
         app.bot_data["admin_user_id"] = settings.admin_user_id
         app.bot_data["prices"] = load_prices(settings.prices_path)
+        app.bot_data["retention_days"] = settings.retention_days
+        app.bot_data["retention_task"] = asyncio.create_task(
+            retention_loop(app.bot_data["pipeline"].storage, settings.retention_days))
         log.info("LLM provider: %s (%s)", settings.llm_provider, settings.llm_model or "rules only")
         try:  # the command menu in Telegram; /stats stays hidden
             await app.bot.set_my_commands([BotCommand("start", "About this bot and privacy"),
@@ -355,6 +400,9 @@ def build_application(settings: Settings) -> Application:
             log.warning("could not set the command menu")
 
     async def post_shutdown(app: Application) -> None:
+        task = app.bot_data.get("retention_task")
+        if task:
+            task.cancel()
         pipeline = app.bot_data.get("pipeline")
         if pipeline:
             await pipeline.aclose()

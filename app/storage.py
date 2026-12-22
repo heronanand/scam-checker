@@ -113,6 +113,14 @@ class Storage:
         row = self.conn.execute("SELECT user_hash FROM checks WHERE id = ?", (check_id,)).fetchone()
         return row["user_hash"] if row else None
 
+    def delete_older_than(self, days: int, now: datetime | None = None) -> int:
+        """Retention: delete checks (and their feedback, via cascade) older than `days`. Returns the number deleted."""
+        cutoff = ((now or datetime.now(timezone.utc)) - timedelta(days=days)).isoformat(timespec="seconds")
+        with self._lock:
+            cur = self.conn.execute("DELETE FROM checks WHERE created_at < ?", (cutoff,))
+            self.conn.commit()
+            return cur.rowcount
+
     def forget_user(self, user_hash: str) -> int:
         """Delete every check (and its feedback, via cascade) made by this user. Returns the number deleted."""
         with self._lock:

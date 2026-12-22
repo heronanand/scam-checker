@@ -37,6 +37,7 @@ class Settings(BaseModel):
     admin_user_id: int | None = None  # Telegram numeric id allowed to use /stats
     user_hash_secret: str | None = None  # key for hashing user ids; auto-created next to the DB if unset
     prices_path: Path = DEFAULT_PRICES_PATH
+    retention_days: int = 30  # stored checks older than this are deleted daily
 
 
 class ConfigError(RuntimeError):
@@ -75,6 +76,9 @@ def load_settings(env_file: str | None = ".env", require_telegram: bool = True,
     secret = _env("USER_HASH_SECRET")
     if secret and len(secret) < 16:
         raise ConfigError("USER_HASH_SECRET must be at least 16 characters (or leave it empty to auto-generate).")
+    retention = _env("RETENTION_DAYS") or "30"
+    if not retention.isdigit() or int(retention) < 1:
+        raise ConfigError("RETENTION_DAYS must be a whole number of days, 1 or more.")
     if missing:
         raise ConfigError(f"Missing settings for LLM_PROVIDER={provider}: {', '.join(missing)}. "
                           "Copy .env.example to .env and fill them in.")
@@ -95,6 +99,7 @@ def load_settings(env_file: str | None = ".env", require_telegram: bool = True,
             admin_user_id=int(admin) if admin else None,
             user_hash_secret=secret,
             prices_path=Path(_env("PRICES_PATH") or DEFAULT_PRICES_PATH),
+            retention_days=int(retention),
         )
     except ValidationError as e:
         raise ConfigError(f"Invalid settings: {e}") from e

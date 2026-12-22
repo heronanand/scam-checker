@@ -1,5 +1,5 @@
-# pipeline.py: the full check for one message (extract -> patterns -> link checks -> LLM verdict -> storage),
-# shared by the Telegram bot and the evaluation script so both measure exactly the same thing.
+# pipeline.py: the full check for one message (OTP guard -> redact secrets -> extract -> patterns -> link checks
+# -> LLM verdict -> storage), shared by the Telegram bot and the evaluation script so both measure the same thing.
 from __future__ import annotations
 
 import asyncio
@@ -12,6 +12,7 @@ from .link_checker import SHORTENERS, LinkChecker, check_lookalike, registered_d
 from .llm import LLMError, LLMProvider, Usage
 from .models import Evidence, LinkResult, Verdict
 from .patterns import score_patterns
+from .redact import HIDDEN, looks_like_received_otp, redact
 from .storage import Storage
 from .verdict import get_verdict
 
@@ -50,13 +51,30 @@ class Pipeline:
         started = time.perf_counter()
         usage_before = self.provider.usage.snapshot() if self.provider else Usage()
         text = text[:MAX_TEXT_CHARS]
+        language = detect_language(text)
         ex = extract_all(text)
+        hits, _ = score_patterns(text, ex.urls, ex.urgency_words)
+
+        # A genuine OTP the user received: warn them, and never send it to the LLM or store it.
+        if looks_like_received_otp(text, {h.id for h in hits}):
+            log.info("check type=%s: looks like a received OTP; answered with a warning, not analysed or stored",
+                     input_type)
+            verdict = Verdict(verdict="SAFE", confidence=90, reason="Looks like a one-time password the user received.",
+                              advice=["Never share OTPs or PINs with anyone."], language=language, source="otp_guard")
+            evidence = Evidence(input_type=input_type, language=language, text=HIDDEN, hidden_items=["otp"])
+            return CheckResult(verdict, evidence, (time.perf_counter() - started) * 1000, 0.0, Usage(), None)
+
+        # Hide OTPs, card / account numbers, Aadhaar, PAN, CVV and passwords before any LLM call or DB write.
+        redaction = redact(text)
+        if redaction.hidden:
+            text = redaction.text
+            ex = extract_all(text)
         hits, score = score_patterns(text, ex.urls, ex.urgency_words)
         link_results = await self._check_links(ex.urls)
         evidence = Evidence(
-            input_type=input_type, language=detect_language(text), text=text,
+            input_type=input_type, language=language, text=text,
             urls=ex.urls, phones=ex.phones, upi_ids=ex.upi_ids, amounts=ex.amounts, urgency_words=ex.urgency_words,
-            link_results=link_results, pattern_hits=hits, pattern_score=score,
+            link_results=link_results, pattern_hits=hits, pattern_score=score, hidden_items=redaction.kinds,
         )
         llm_started = time.perf_counter()
         verdict = await get_verdict(self.provider, evidence)

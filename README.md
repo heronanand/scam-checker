@@ -17,7 +17,12 @@ Report it at cybercrime.gov.in or call 1930. Never share OTP, PIN or CVV.
 - **Swappable LLM.** Claude, OpenAI, Gemini or a local Ollama model makes the final call from the evidence. With `none`, the bot runs on rules only.
 - **Never crashes on a failed check.** If an outside service is down, that check is marked `unavailable`. If the LLM fails, a rule-based verdict is used.
 - **Replies in the user's language** (English, Hindi or Telugu) and always gives the national cybercrime helpline (1930) for scams.
-- **Privacy by default.** Screenshots are never stored. Phone numbers and UPI IDs are masked in logs and the database.
+- **Privacy by default.**
+  - OTPs, card and account numbers, Aadhaar, PAN, CVVs and passwords are hidden before any LLM call or database write.
+  - A received OTP gets a warning and is never analysed or stored.
+  - Screenshots are never stored.
+  - Phone numbers and UPI IDs are masked in logs and the database.
+  - Stored checks are deleted after 30 days.
 - **Rate limited** to 20 checks per user per hour.
 - **Pilot-ready.**
   - 👍/👎 buttons under every verdict. After 👎, the bot asks what the message really was.
@@ -63,6 +68,7 @@ The same `Pipeline` class runs inside the bot and inside the eval scripts, so th
 | `app/verdict.py` | System prompt, evidence formatting, rule-based fallback |
 | `app/llm/` | One adapter per provider behind a shared `LLMProvider` interface |
 | `app/storage.py` | SQLite: checks (masked) and feedback; `/forget` and `/stats` queries; upgrades older databases in place |
+| `app/redact.py` | Hides OTPs, card / account numbers, Aadhaar, PAN, CVV and passwords before any LLM call or DB write; detects received OTPs |
 | `app/privacy.py` | Keyed hash of Telegram user ids, so no raw ids are stored |
 | `app/pricing.py` | Token prices from `eval/prices.toml`, shared by `/stats` and the eval |
 | `eval/` | Dataset, masking script, eval runner, comparison table and chart |
@@ -254,11 +260,33 @@ Only run one copy of the bot per token. Two copies polling the same token will f
 
 ## Privacy
 
-- Images are never written to disk or the database. Only the extracted text is kept, with masking applied.
+**Secrets are hidden first** (`app/redact.py`). Before any LLM call or database write, these become `[hidden]`:
+
+| Hidden | How it's recognised |
+|---|---|
+| OTPs | 4–8 digit codes (or `123-456`) near words like OTP, code, PIN, password, verification, in English, Hindi and Telugu. Postal "PIN code" is ignored |
+| Card numbers | 13–19 digits passing the Luhn checksum, or near the word "card" |
+| CVV | 3–4 digits after CVV / CVC / security code |
+| Bank account numbers | 9–18 digits after A/c, account number, खाता, ఖాతా, or next to an IFSC code |
+| IFSC | Only when an account number is in the same message; on its own it's a public branch code |
+| Aadhaar | 12 digits passing the Verhoeff checksum, or near the word Aadhaar / आधार / ఆధార్ |
+| PAN | `ABCDE1234F` format with a valid holder-type letter, or near the word PAN |
+| Passwords | The value after password / PIN / MPIN when it contains a digit or follows `:` or `=` |
+
+Links, sender names, amounts, phone numbers and UPI handles are kept, because the verdict needs them. A UPI handle that is itself an account number keeps only its bank part (`[hidden]@sbi`). The LLM is told what kinds of secret were hidden.
+
+**Received OTPs are never processed.** A message that looks like an OTP the user received (an OTP word and a code, with nobody asking for it) gets this reply in the user's language: *"Never share OTPs or PINs with anyone, including me. If someone asked you for this code, it is a scam."* It is not sent to the LLM and not stored. A message *asking* for an OTP is still checked normally, with the code hidden, and flagged.
+
+**Retention.** Stored checks and their feedback are deleted after `RETENTION_DAYS` (default 30). The cleanup runs at startup and once a day. `/forget` deletes a user's checks immediately. Rows already exported to `eval/` with `scripts/export_feedback.py` are not covered, so review them before committing.
+
+**Also:**
+- Images are never written to disk or the database. Only the extracted text is kept, with the steps above applied.
 - Phone numbers and UPI IDs are masked in logs and in the database (last 4 characters kept).
 - Telegram user ids are never stored. Checks are linked to a keyed hash of the id, so `/forget` can delete them.
 - `/stats` shows only totals, never message text.
-- The unmasked message text goes to the LLM provider you choose, and URLs go to Google Safe Browsing, WHOIS and the linked sites (HEAD/GET only). With `LLM_PROVIDER=ollama` or `none`, message text stays on your machine.
+- After redaction, the message text goes to the LLM provider you choose, and URLs go to Google Safe Browsing, WHOIS and the linked sites (HEAD/GET only). With `LLM_PROVIDER=ollama` or `none`, message text stays on your machine.
+
+**Limits.** Redaction is pattern-based. It can miss a secret written in an unusual way (e.g. "my code is four eight two one") and occasionally hides a harmless number. **Screenshots** have to be read by the LLM before redaction can run on the extracted text. So the provider sees the image itself, including any OTP in it, though nothing from it is stored unredacted.
 
 ## Disclaimer
 

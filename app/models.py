@@ -43,6 +43,8 @@ class Evidence(BaseModel):
     link_results: list[LinkResult] = Field(default_factory=list)
     pattern_hits: list[PatternHit] = Field(default_factory=list)
     pattern_score: int = 0
+    # kinds of secrets replaced with "[hidden]" before analysis (otp, card, account, ifsc, aadhaar, pan, cvv, password)
+    hidden_items: list[str] = Field(default_factory=list)
 
 
 class Verdict(BaseModel):
@@ -51,4 +53,5 @@ class Verdict(BaseModel):
     reason: str
     advice: list[str] = Field(default_factory=list)
     language: Language = "en"
-    source: Literal["llm", "rules"] = "llm"  # "rules" = offline fallback was used
+    # "rules" = offline fallback was used; "otp_guard" = a received OTP, answered with a warning and not analysed
+    source: Literal["llm", "rules", "otp_guard"] = "llm"

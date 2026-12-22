@@ -108,7 +108,7 @@ def test_raw_telegram_id_never_stored(ctx):
 
 
 def test_thumbs_up(ctx):
-    _, markup = send_text(ctx, ALICE, "Your OTP is 123456. Do not share it.")
+    _, markup = send_text(ctx, ALICE, "Your Amazon order has been delivered.")
     check_id = int(callback_data(markup)[0].split(":")[1])
     q = press(ctx, ALICE, f"fb:{check_id}:up")
     assert ctx.storage.get_feedback(check_id) == {"rating": "up", "corrected_label": None}
@@ -175,7 +175,7 @@ def test_start_shows_privacy_note(ctx, lang):
     update = make_update(ALICE, lang=lang)
     run(bot.start_cmd(update, ctx))
     text = update.effective_message.replies[0][0]
-    assert "/forget" in text and "1930" in text and bot.UI[lang]["privacy"] in text
+    assert "/forget" in text and "1930" in text and bot.UI[lang]["privacy"].format(days=30) in text
 
 
 def test_forget_deletes_only_that_users_checks_and_feedback(ctx):
