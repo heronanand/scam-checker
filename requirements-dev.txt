@@ -1,0 +1,7 @@
+# Development: tests and eval scripts, on top of the bot's runtime dependencies.
+-r requirements.txt
+pytest>=8.0
+# the anthropic and openai SDKs are built on httpx2; the tests mock it directly
+httpx2>=2.0
+# eval/compare.py chart
+matplotlib>=3.8

@@ -12,8 +12,14 @@ from __future__ import annotations
 
 import math
 import statistics
-import tomllib
+import sys
 from pathlib import Path
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+# prices live in the app so /stats and the eval agree; re-exported here for the eval scripts
+from app.pricing import cost_usd, load_prices, price_for  # noqa: E402,F401
 
 LABELS = ("SCAM", "SUSPICIOUS", "SAFE")
 
@@ -77,32 +83,6 @@ def compute_metrics(items: list[dict], provider: str) -> dict:
         # share of checks where the provider failed and the rule-based verdict was used instead
         "fallback_rate": (_ratio(sum(1 for i in items if i["source"] == "rules"), n) if provider != "none" else None),
     }
-
-
-# ---------- prices ----------
-
-def load_prices(path: Path) -> dict:
-    if not path.exists():
-        return {}
-    with path.open("rb") as f:
-        return tomllib.load(f)
-
-
-def price_for(prices: dict, provider: str, model: str | None) -> dict | None:
-    """{"input": usd_per_1M, "output": usd_per_1M} or None if not configured. "*" matches any model."""
-    if provider == "none":
-        return {"input": 0.0, "output": 0.0}
-    table = prices.get(provider) or {}
-    entry = table.get(model or "") or table.get("*")
-    if not entry or "input" not in entry or "output" not in entry:
-        return None
-    return {"input": float(entry["input"]), "output": float(entry["output"])}
-
-
-def cost_usd(price: dict | None, input_tokens: int, output_tokens: int) -> float | None:
-    if price is None:
-        return None
-    return (input_tokens * price["input"] + output_tokens * price["output"]) / 1_000_000
 
 
 # ---------- markdown ----------

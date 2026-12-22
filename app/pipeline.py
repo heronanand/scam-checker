@@ -27,6 +27,7 @@ class CheckResult:
     total_ms: float
     llm_ms: float
     usage: Usage  # tokens used by this check (exact when checks run one at a time, as in the eval)
+    check_id: int | None = None  # row id in storage, None if not stored
 
 
 class Pipeline:
@@ -45,7 +46,7 @@ class Pipeline:
             log.warning("read_image failed: %s", e)
             return None
 
-    async def check_text(self, text: str, input_type: str = "text") -> CheckResult:
+    async def check_text(self, text: str, input_type: str = "text", user_hash: str | None = None) -> CheckResult:
         started = time.perf_counter()
         usage_before = self.provider.usage.snapshot() if self.provider else Usage()
         text = text[:MAX_TEXT_CHARS]
@@ -62,17 +63,25 @@ class Pipeline:
         llm_ms = (time.perf_counter() - llm_started) * 1000
         log.info("check type=%s verdict=%s conf=%s source=%s text=%r", input_type, verdict.verdict,
                  verdict.confidence, verdict.source, mask_text(text)[:120])
-        if self.storage:
-            try:
-                await asyncio.to_thread(self.storage.save_check, evidence, verdict)
-            except Exception:
-                log.exception("could not save check")
         usage = Usage()
         if self.provider:
+            # Under concurrent bot traffic this can include overlapping checks' tokens: good enough for /stats.
             now = self.provider.usage
             usage = Usage(now.input_tokens - usage_before.input_tokens,
                           now.output_tokens - usage_before.output_tokens, now.calls - usage_before.calls)
-        return CheckResult(verdict, evidence, (time.perf_counter() - started) * 1000, llm_ms, usage)
+        total_ms = (time.perf_counter() - started) * 1000
+        check_id = None
+        if self.storage:
+            try:
+                check_id = await asyncio.to_thread(
+                    self.storage.save_check, evidence, verdict, user_hash=user_hash,
+                    provider=self.provider.name if self.provider else "none",
+                    model=self.provider.model if self.provider else None,
+                    latency_ms=round(total_ms, 1), input_tokens=usage.input_tokens, output_tokens=usage.output_tokens,
+                )
+            except Exception:
+                log.exception("could not save check")
+        return CheckResult(verdict, evidence, total_ms, llm_ms, usage, check_id)
 
     async def _check_links(self, urls: list[str]) -> list[LinkResult]:
         if not urls:

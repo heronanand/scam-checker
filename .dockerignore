@@ -1,0 +1,12 @@
+# .dockerignore: keep secrets, local data and dev clutter out of the Docker build context.
+.env
+.git/
+.venv/
+venv/
+data/
+*.db
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+eval/results/
+tests/

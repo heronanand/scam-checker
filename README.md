@@ -19,7 +19,13 @@ Report it at cybercrime.gov.in or call 1930. Never share OTP, PIN or CVV.
 - **Replies in the user's language** (English, Hindi or Telugu) and always gives the national cybercrime helpline (1930) for scams.
 - **Privacy by default.** Screenshots are never stored. Phone numbers and UPI IDs are masked in logs and the database.
 - **Rate limited** to 20 checks per user per hour.
+- **Pilot-ready.**
+  - 👍/👎 buttons under every verdict. After 👎, the bot asks what the message really was.
+  - `/forget` deletes a user's data.
+  - Admin-only `/stats`.
+  - A script turns corrected checks into eval data.
 - **Evaluation tooling.** Compare providers on recall, false positives, F1, latency and cost per 1,000 checks.
+- **Docker image** for running it on a small cloud server.
 
 ## Architecture
 
@@ -49,15 +55,18 @@ The same `Pipeline` class runs inside the bot and inside the eval scripts, so th
 
 | Module | Job |
 |---|---|
-| `app/bot.py` | Telegram handlers (`/start`, `/help`, text, photos), rate limiting, reply text in en/hi/te |
+| `app/bot.py` | Telegram handlers (`/start`, `/help`, `/forget`, `/stats`, text, photos, 👍/👎 buttons), rate limiting, reply text in en/hi/te |
 | `app/pipeline.py` | Runs one check end to end and returns the verdict, evidence, latency and token usage |
 | `app/extractor.py` | Regex extraction, language detection, masking helpers |
 | `app/patterns.py` | Weighted rules for common Indian scam types |
 | `app/link_checker.py` | Redirect expansion, Safe Browsing v4, WHOIS, look-alike detection |
 | `app/verdict.py` | System prompt, evidence formatting, rule-based fallback |
 | `app/llm/` | One adapter per provider behind a shared `LLMProvider` interface |
-| `app/storage.py` | SQLite log of checks with phone numbers and UPI IDs masked |
+| `app/storage.py` | SQLite: checks (masked) and feedback; `/forget` and `/stats` queries; upgrades older databases in place |
+| `app/privacy.py` | Keyed hash of Telegram user ids, so no raw ids are stored |
+| `app/pricing.py` | Token prices from `eval/prices.toml`, shared by `/stats` and the eval |
 | `eval/` | Dataset, masking script, eval runner, comparison table and chart |
+| `scripts/export_feedback.py` | Turns 👎-corrected pilot checks into eval dataset rows |
 
 ## Setup
 
@@ -67,8 +76,8 @@ Requires Python 3.11+.
 git clone <this repo> && cd scam-checker
 python -m venv .venv
 # Windows:  .venv\Scripts\activate      macOS/Linux:  source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env        # Windows: copy .env.example .env
+pip install -r requirements-dev.txt   # bot + tests + eval tools (the bot alone needs requirements.txt)
+cp .env.example .env                  # Windows: copy .env.example .env
 ```
 
 Edit `.env`. At minimum you need `TELEGRAM_BOT_TOKEN` (from [@BotFather](https://t.me/BotFather)) and the settings for one LLM provider (next section). `GOOGLE_SAFE_BROWSING_KEY` is optional. Without it, that check is marked `unavailable`.
@@ -110,6 +119,30 @@ class LLMProvider(ABC):
 ```
 
 Each adapter returns the same pydantic `Verdict` and raises `LLMError` on any failure: network, HTTP error, refusal or safety block, or a reply that isn't valid verdict JSON. The pipeline catches `LLMError` and falls back to the rules. To add a provider, subclass `LLMProvider` in `app/llm/` and register it in `app/llm/__init__.py`.
+
+## Running a pilot
+
+Features for testing with real users:
+
+| Feature | What it does |
+|---|---|
+| 👍 / 👎 buttons | Shown under every verdict. 👎 asks *"What was it really?"* with **SCAM / SUSPICIOUS / SAFE** buttons. Feedback goes into a `feedback` table linked to the check id. Users can only rate their own checks, and can change their answer. |
+| Privacy note on `/start` | Tells users what is stored (masked text and verdict only), that the bot is a helper and not a guarantee, and how to delete their data. Available in English, Hindi and Telugu. |
+| `/forget` | Deletes all of that user's checks and their feedback. |
+| `/stats` | Admin only (`ADMIN_USER_ID`). Shows checks today and in total, unique users, 👍 rate, verdict split, median latency, how often the LLM fell back to rules, and estimated cost. "Today" means today in India time. |
+
+**How `/forget` works without storing Telegram ids.** Each check is stored with an HMAC-SHA256 of the user's id, not the id itself. A plain hash wouldn't be enough: Telegram ids are short numbers that could be brute-forced. The key comes from `USER_HASH_SECRET`, or is created once at `data/.user_hash_secret`. Keep that key: if it changes, `/forget` can't find older checks. Checks saved before this feature have no owner, so `/forget` doesn't touch them.
+
+**Find your `ADMIN_USER_ID`:** message [@userinfobot](https://t.me/userinfobot) on Telegram. It's a number, not your @username.
+
+**Turn feedback into eval data.** Checks that users marked 👎 and relabelled can become dataset rows with `source: "pilot feedback"`:
+
+```bash
+python scripts/export_feedback.py --dry-run   # preview
+python scripts/export_feedback.py             # append new rows to eval/dataset.jsonl (re-running is safe)
+```
+
+The text is already masked in the database. The script also masks names, and skips any row that still fails the masking check. **Read the rows before committing them.** The repo is public, and `/forget` can't remove text that has already been exported. To keep pilot data private, use `--out eval/pilot.jsonl` and don't commit that file.
 
 ## Evaluation
 
@@ -162,10 +195,69 @@ _To be filled in after testing with real providers._ Dataset: `eval/dataset.json
 
 <!-- Paste rows from eval/results/comparison.md and add f1_vs_cost.png here. -->
 
+## Running on a small cloud server
+
+The bot uses long polling: it connects out to Telegram, so it needs **no open ports, domain or HTTPS certificate**. The smallest VM most cloud providers offer is enough when you use a hosted LLM (Claude, OpenAI or Gemini), for example 1 vCPU and 1 GB RAM on Ubuntu. Running Ollama needs a much bigger machine, ideally with a GPU.
+
+**1. Install Docker** on the server (Ubuntu):
+
+```bash
+curl -fsSL https://get.docker.com | sudo sh
+sudo usermod -aG docker $USER   # log out and back in afterwards
+```
+
+**2. Get the code and configure it:**
+
+```bash
+git clone https://github.com/heronanand/scam-checker.git && cd scam-checker
+cp .env.example .env && nano .env    # bot token, LLM provider and key, ADMIN_USER_ID
+chmod 600 .env
+```
+
+**3. Build and start it:**
+
+```bash
+docker build -t scam-checker .
+docker run -d --name scam-checker --restart unless-stopped \
+  --env-file .env -v scam-data:/app/data scam-checker
+docker logs -f scam-checker          # Ctrl+C stops following the logs, not the bot
+```
+
+`--restart unless-stopped` brings the bot back after crashes and server reboots. The `scam-data` volume holds the database and the user-hash key, so rebuilding the image doesn't lose them. Use a named volume as shown: the container runs as a non-root user, and a bind-mounted host folder may not be writable for it.
+
+**Update to a new version:**
+
+```bash
+git pull && docker build -t scam-checker . && docker rm -f scam-checker
+docker run -d --name scam-checker --restart unless-stopped --env-file .env -v scam-data:/app/data scam-checker
+```
+
+**Back up the database** (run it regularly, e.g. from cron):
+
+```bash
+docker run --rm -v scam-data:/data -v "$PWD":/backup alpine \
+  tar czf /backup/scam-data-$(date +%F).tar.gz -C /data .
+```
+
+**Export pilot feedback on the server.** The image doesn't include the scripts, so mount them. The rows are written into the data volume and then copied out:
+
+```bash
+docker run --rm --env-file .env -v scam-data:/app/data \
+  -v "$PWD/scripts":/app/scripts:ro -v "$PWD/eval":/app/eval:ro \
+  scam-checker python scripts/export_feedback.py --out /app/data/pilot.jsonl
+docker run --rm -v scam-data:/data -v "$PWD":/out alpine cp /data/pilot.jsonl /out/
+```
+
+Review `pilot.jsonl`, then append the rows you want to `eval/dataset.jsonl`.
+
+Only run one copy of the bot per token. Two copies polling the same token will fight over updates.
+
 ## Privacy
 
 - Images are never written to disk or the database. Only the extracted text is kept, with masking applied.
-- Phone numbers and UPI IDs are masked in logs and in the database (last 4 characters kept). Telegram user IDs are not stored.
+- Phone numbers and UPI IDs are masked in logs and in the database (last 4 characters kept).
+- Telegram user ids are never stored. Checks are linked to a keyed hash of the id, so `/forget` can delete them.
+- `/stats` shows only totals, never message text.
 - The unmasked message text goes to the LLM provider you choose, and URLs go to Google Safe Browsing, WHOIS and the linked sites (HEAD/GET only). With `LLM_PROVIDER=ollama` or `none`, message text stays on your machine.
 
 ## Disclaimer

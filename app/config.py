@@ -9,6 +9,8 @@ from typing import Literal
 from dotenv import load_dotenv
 from pydantic import BaseModel, ValidationError
 
+from .pricing import DEFAULT_PRICES_PATH
+
 ProviderName = Literal["claude", "openai", "gemini", "ollama", "none"]
 PROVIDERS: tuple[str, ...] = ("claude", "openai", "gemini", "ollama", "none")
 
@@ -32,6 +34,9 @@ class Settings(BaseModel):
     google_safe_browsing_key: str | None = None
     db_path: Path = Path("data/checks.db")
     rate_limit_per_hour: int = 20
+    admin_user_id: int | None = None  # Telegram numeric id allowed to use /stats
+    user_hash_secret: str | None = None  # key for hashing user ids; auto-created next to the DB if unset
+    prices_path: Path = DEFAULT_PRICES_PATH
 
 
 class ConfigError(RuntimeError):
@@ -64,6 +69,12 @@ def load_settings(env_file: str | None = ".env", require_telegram: bool = True,
             missing.append(key_env)
     if provider not in ("none", "claude") and not model:
         missing.append("LLM_MODEL")
+    admin = _env("ADMIN_USER_ID")
+    if admin and not admin.strip().isdigit():
+        raise ConfigError("ADMIN_USER_ID must be your numeric Telegram user id (e.g. 123456789), not a @username.")
+    secret = _env("USER_HASH_SECRET")
+    if secret and len(secret) < 16:
+        raise ConfigError("USER_HASH_SECRET must be at least 16 characters (or leave it empty to auto-generate).")
     if missing:
         raise ConfigError(f"Missing settings for LLM_PROVIDER={provider}: {', '.join(missing)}. "
                           "Copy .env.example to .env and fill them in.")
@@ -81,6 +92,9 @@ def load_settings(env_file: str | None = ".env", require_telegram: bool = True,
             claude_refusal_fallback=(os.getenv("CLAUDE_REFUSAL_FALLBACK", "true").lower() not in ("0", "false", "no")),
             google_safe_browsing_key=_env("GOOGLE_SAFE_BROWSING_KEY"),
             db_path=Path(_env("DB_PATH") or "data/checks.db"),
+            admin_user_id=int(admin) if admin else None,
+            user_hash_secret=secret,
+            prices_path=Path(_env("PRICES_PATH") or DEFAULT_PRICES_PATH),
         )
     except ValidationError as e:
         raise ConfigError(f"Invalid settings: {e}") from e
