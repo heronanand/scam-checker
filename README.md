@@ -205,6 +205,14 @@ _To be filled in after testing with real providers._ Dataset: `eval/dataset.json
 
 The bot uses long polling: it connects out to Telegram, so it needs **no open ports, domain or HTTPS certificate**. The smallest VM most cloud providers offer is enough when you use a hosted LLM (Claude, OpenAI or Gemini), for example 1 vCPU and 1 GB RAM on Ubuntu. Running Ollama needs a much bigger machine, ideally with a GPU.
 
+**Quick way (one command).** On a fresh Debian or Ubuntu server, such as a free Google Cloud `e2-micro` in `us-central1` with a 30 GB *standard* disk, upload your `.env` to the home folder and run:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/heronanand/scam-checker/main/scripts/setup_server.sh | bash
+```
+
+[`scripts/setup_server.sh`](scripts/setup_server.sh) adds swap, installs Git and Docker, fixes Windows line endings in `.env`, builds the image and starts the bot with automatic restarts. Run it again to update. The manual steps below do the same thing.
+
 **1. Install Docker** on the server (Ubuntu):
 
 ```bash

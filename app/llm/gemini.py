@@ -21,7 +21,13 @@ class GeminiProvider(LLMProvider):
         client: genai.Client | None = None,
     ) -> None:
         super().__init__(model, vision_model)
-        self.client = client or genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=60_000))
+        self.client = client or genai.Client(api_key=api_key, http_options=types.HttpOptions(
+            timeout=60_000,
+            # The SDK picks API "v1" for newer "AQ." keys, where most Gemini models are missing (HTTP 404).
+            api_version="v1beta",
+            # Retry brief "high demand" (503) and rate-limit (429) errors before falling back to the rules.
+            retry_options=types.HttpRetryOptions(attempts=3),
+        ))
 
     async def judge(self, system_prompt: str, evidence_json: str) -> Verdict:
         text = await self._generate(
